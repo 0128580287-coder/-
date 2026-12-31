@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>تحدي التلاوة</title>
+<link href="https://fonts.googleapis.com/css2?family=Amiri+Quran&family=Aref+Ruqaa:wght@700&family=Cairo:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--gold:#d4af37;--light:#f5e3a1;color-scheme:dark}
+body{margin:0;background:#000;color:var(--light);font-family:Cairo,sans-serif}
+main{max-width:640px;margin:auto;padding:16px;text-align:center}
+h1,h2{font-family:"Aref Ruqaa",serif;color:var(--gold);margin:10px}
+input,select,button{font:inherit;border-radius:30px;border:1px solid var(--gold);padding:9px 16px;margin:4px;background:#0d0d0d;color:var(--light)}
+button{background:linear-gradient(#f0d678,#b8901f);color:#000;font-weight:700;cursor:pointer}
+button:disabled{opacity:.4}
+#wheel{width:220px;height:220px;border-radius:50%;margin:8px auto;border:6px double var(--gold);background:repeating-conic-gradient(var(--gold) 0 15deg,#111 0 30deg)}
+.spin{animation:s 3s cubic-bezier(.15,.7,.1,1) forwards}
+@keyframes s{to{transform:rotate(1830deg)}}
+.late{animation:f .1s 3s both}@keyframes f{from{opacity:0;visibility:hidden}}
+#text{font-family:"Amiri Quran",serif;line-height:2.5;border:4px double var(--gold);border-radius:18px;padding:14px;text-align:justify;max-height:55vh;overflow:auto;color:#fff4cc}
+.turn{background:#d4af3733}.err{text-decoration:underline wavy #ff5c6c}
+.code{font-size:34px;letter-spacing:8px;color:var(--gold)}
+</style>
+</head>
+<body>
+<main><h1>تحدي التلاوة</h1><div id="bar"></div><div id="app">جاري تحميل المصحف…</div></main>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),app=$('app');
+let Q,peer,host,conns={},G,me,code,mic,called=new Set(),size=26,shown;
+function el(tag,text,parent=app,props={}){const e=document.createElement(tag);if(text!=null)e.textContent=text;Object.assign(e,props);parent.append(e);return e}
+const btn=(t,f,p)=>el('button',t,p,{onclick:f});
+const fail=m=>{app.textContent=m;btn('حاول تاني',()=>location.reload())};
+
+fetch('https://cdn.jsdelivr.net/npm/quran-json@3.1.2/dist/quran.json').then(r=>{if(!r.ok)throw 0;return r.json()})
+.then(d=>{Q=d;start()}).catch(()=>fail('المصحف ما اتحملش، اتأكد من النت.'));
+
+function start(){
+ app.textContent='';
+ const name=el('input',null,app,{placeholder:'اسمك',maxLength:20});el('br');
+ const make=()=>{
+  if(!name.value.trim())return alert('اكتب اسمك');
+  code=String(Math.floor(100000+Math.random()*900000));
+  app.textContent='جاري فتح الروم…';
+  peer=new Peer('tilawa-'+code);listen();
+  peer.on('open',id=>{host=true;me=id;G={players:[{id,name:name.value.trim()}],phase:'lobby',errs:[],votes:{},n:0};send()});
+ };
+ btn('اعمل روم جديدة',make);el('p','أو ادخل روم صاحبك');
+ const c=el('input',null,app,{placeholder:'رمز الروم',inputMode:'numeric',maxLength:6});
+ c.value=location.hash.slice(1);
+ if(c.value)el('p','اكتب اسمك ودوس ادخل علشان تنضم لصحابك.');
+ btn('ادخل',()=>{
+  const n=name.value.trim();if(!n||!c.value.trim())return alert('اكتب اسمك والرمز');
+  code=c.value.trim();app.textContent='جاري الدخول…';
+  peer=new Peer();listen();
+  peer.on('open',id=>{me=id;const h=peer.connect('tilawa-'+code,{reliable:true});
+   conns.h=h;h.on('open',()=>h.send({t:'join',name:n}));
+   h.on('data',d=>{if(d.no)return fail(d.no);G=d;render()});
+   h.on('close',()=>fail('الروم اتقفلت.'));
+  });
+ });
+}
+
+function listen(){
+ peer.on('error',e=>fail(e.type==='peer-unavailable'?'مفيش روم بالرمز ده.':'مشكلة في الاتصال، جرّب تاني.'));
+ peer.on('call',call=>{call.answer();call.on('stream',s=>{const a=new Audio();a.srcObject=s;a.play().catch(()=>btn('شغّل الصوت',()=>a.play(),$('bar')))})});
+ peer.on('connection',c=>{
+  if(!host)return c.close();
+  c.on('data',m=>{
+   if(m.t==='join'){
+    if(G.players.length>=5||G.phase!=='lobby'){c.send({no:'الروم مقفولة (كاملة أو الجولة بدأت).'});return}
+    conns[c.peer]=c;G.players.push({id:c.peer,name:String(m.name).slice(0,20)});send();
+   }else act(m,c.peer);
+  });
+  c.on('close',()=>{delete conns[c.peer];const p=G.players.find(p=>p.id===c.peer);if(!p)return;
+   if(G.phase==='lobby')G.players=G.players.filter(x=>x!==p);else p.gone=true;send()});
+ });
+}
+
+const send=()=>{Object.values(conns).forEach(c=>c.send(G));render()};
+const tell=m=>host?act(m,me):conns.h.send(m);
+const reader=()=>G.players[G.turn];
+
+function act(m,from){
+ const isReader=G.phase!=='lobby'&&reader()&&reader().id===from;
+ if(m.t==='err'&&G.phase==='read'&&!isReader){const a=G.errs[G.turn],i=a.indexOf(m.v);i<0?a.push(m.v):a.splice(i,1)}
+ if(m.t==='done'&&G.phase==='read'&&(isReader||from===me))G.phase='vote';
+ if(m.t==='vote'&&G.phase==='vote'&&!isReader){
+  (G.votes[G.turn]=G.votes[G.turn]||{})[from]=m.n;
+  if(G.players.every((p,i)=>i===G.turn||p.gone||p.id in G.votes[G.turn]))next();
+ }
+ send();
+}
+function next(){
+ do G.turn++;while(G.players[G.turn]&&G.players[G.turn].gone);
+ G.phase=G.turn<G.players.length?'read':'end';
+}
+
+function mine(S){const n=S.total_verses;return Array.from({length:Math.min(5,n)},(_,i)=>(G.turn*5+i)%n+1)}
+
+function voice(){
+ if(!mic)return;
+ G.players.forEach(p=>{if(p.id!==me&&!p.gone&&!called.has(p.id)){called.add(p.id);peer.call(p.id,mic)}});
+}
+function micBar(){
+ const bar=$('bar');if(bar.firstChild)return;
+ btn('افتح المايك',async e=>{const b=e.target;
+  try{mic=await navigator.mediaDevices.getUserMedia({audio:true})}catch{return alert('اسمح للمتصفح يستخدم المايك')}
+  voice();b.textContent='اقفل المايك';
+  b.onclick=()=>{const t=mic.getAudioTracks()[0];t.enabled=!t.enabled;b.textContent=t.enabled?'اقفل المايك':'افتح المايك'};
+ },bar);
+}
+
+function render(){
+ micBar();voice();
+ const old=$('text'),key=G.phase+G.turn+G.n,top=old&&key===shown?old.scrollTop:null;shown=key;
+ app.textContent='';
+ const names=G.players.map(p=>p.name+(p.gone?' (خرج)':'')).join('، ');
+ if(G.phase==='lobby'){
+  el('p','رمز الروم');el('div',code,app,{className:'code'});el('p',`المتسابقين (${G.players.length} من ٥): ${names}`);
+  const link=location.href.split('#')[0]+'#'+code;
+  btn('ابعت رابط الدعوة',()=>{
+   if(navigator.share)navigator.share({title:'تحدي التلاوة',url:link}).catch(()=>{});
+   else navigator.clipboard.writeText(link).then(()=>alert('الرابط اتنسخ'),()=>prompt('انسخ الرابط',link));
+  });el('br');
+  if(!host)return el('p','مستنيين صاحب الروم يلف العجلة.');
+  const sel=el('select');
+  [['1-114','كل المصحف'],['1-40','سور قصيرة'],['41-100','سور متوسطة'],['101-286','سور طويلة']].forEach(([v,t])=>el('option',t,sel,{value:v==='1-114'?'1-286':v}));
+  Q.forEach(s=>el('option',`${s.id}. ${s.name}`,sel,{value:'#'+s.id}));
+  el('br');btn('لف العجلة',()=>{
+   if(G.players.length<2)return alert('استنى صاحبك يدخل');
+   const v=sel.value,[a,b]=v.split('-').map(Number);
+   const list=Q.filter(s=>v[0]==='#'?s.id===+v.slice(1):s.total_verses>=a&&s.total_verses<=b);
+   G.s=list[Math.floor(Math.random()*list.length)].id;G.phase='picked';G.n++;send();
+  });return;
+ }
+ const S=Q[G.s-1];
+ if(G.phase==='picked'){
+  el('div','▼');el('div',null,app,{id:'wheel',className:'spin'});
+  const d=el('div',null,app,{className:'late'});el('h2','سورة '+S.name,d);
+  if(host){btn('ابدأوا التلاوة',()=>{G.turn=-1;G.errs=G.players.map(()=>[]);G.votes={};next();send()},d);
+   btn('لف تاني',()=>{G.phase='lobby';send()},d)}
+  return;
+ }
+ if(G.phase==='end'){
+  el('h2','النتيجة');
+  G.players.map((p,i)=>{const v=Object.values(G.votes[i]||{});return{p:p.name,e:G.errs[i].length,s:v.length?v.reduce((a,b)=>a+b)/v.length:0}})
+  .sort((a,b)=>b.s-a.s||a.e-b.e).forEach((r,i)=>el('h3',`${i+1}. ${r.p}: ${r.s.toFixed(1)} من ١٠ (ملاحظات: ${r.e})`));
+  if(host)btn('جولة جديدة',()=>{G.players=G.players.filter(p=>!p.gone);G.phase='lobby';send()});
+  return;
+ }
+ const r=reader(),own=r.id===me,v=mine(S),errs=G.errs[G.turn];
+ if(G.phase==='vote'){
+  el('h2','تقييم '+r.name);el('p','آيات عليها ملاحظة: '+errs.length);
+  if(own||me in(G.votes[G.turn]||{}))el('p','مستنيين باقي اللجنة.');
+  else for(let n=1;n<=10;n++)btn(n,()=>tell({t:'vote',n}));
+ }else{
+  el('h2','سورة '+S.name);
+  el('p',`رقم ${S.id}، ${S.type==='meccan'?'مكية':'مدنية'}، آياتها ${S.total_verses}`);
+  el('p',`${own?'دورك':'دور '+r.name}: من الآية ${v[0]} لـ ${v[v.length-1]}`);
+  const box=document.createElement('div');box.id='text';
+  const zoom=d=>{size=Math.min(48,Math.max(18,size+d));box.style.fontSize=size+'px'};
+  btn('كبّر الخط',()=>zoom(3));btn('صغّر الخط',()=>zoom(-3));zoom(0);app.append(box);
+  if(S.id!==1&&S.id!==9)el('div',Q[0].verses[0].text,box,{style:'text-align:center'});
+  let first;
+  S.verses.forEach(a=>{const on=v.includes(a.id);
+   const s=el('span',`${a.text} ﴿${a.id.toLocaleString('ar-EG')}﴾ `,box,{className:(on?'turn':'')+(errs.includes(a.id)?' err':'')});
+   if(on){if(a.id===v[0])first=s;if(!own)s.onclick=()=>tell({t:'err',v:a.id})}});
+  box.scrollTop=top??first.offsetTop-box.offsetTop;
+  el('p',own?'اقرا الآيات المتعلّمة.':'لو سمعت غلطة دوس على الآية.');
+  if(own||host)btn('خلصت التلاوة',()=>tell({t:'done'}));
+ }
+ if(host)btn('تخطّي الدور',()=>{next();send()});
+}
+</script>
+</body>
+</html>
